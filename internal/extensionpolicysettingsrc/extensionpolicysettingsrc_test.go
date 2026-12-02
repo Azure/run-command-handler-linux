@@ -233,11 +233,12 @@ func TestValidateScriptTypeAgainstPolicy(t *testing.T) {
 	})
 
 	// This tests edge case where policy has an invalid script type token.
-	t.Run("invalid policy token is treated as blocked", func(t *testing.T) {
+	t.Run("invalid policy token returns format error", func(t *testing.T) {
 		err := ValidateScriptTypeAgainstPolicy(nopCtx(), handlersettings.InlineScript, "notARealScriptType")
 		require.Error(t, err)
 		requirePolicyCode(t, err, errorutil.ExtensionPolicySettings_invalidPolicyFileFormat)
-		require.Contains(t, err.Error(), "script type Inline is not allowed by policy")
+		require.EqualError(t, err, "cannot validate script type Inline: policy contains an invalid LimitScripts value: Unknown script type in policy: notarealscripttype")
+		require.NotContains(t, err.Error(), "is not allowed by policy")
 	})
 }
 
