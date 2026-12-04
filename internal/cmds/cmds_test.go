@@ -1869,11 +1869,11 @@ func Test_enable_e2e_extension_policy_settings_block_statusfail(t *testing.T) {
 	}
 
 	err = commandProcessor.ProcessHandlerCommandWithDetails(ctx, CmdEnable, fakeEnv, extName, seqNum, constants.DownloadFolder, dataDir)
-	require.Error(t, err, "policy rejection must propagate to the caller")
+	require.NoError(t, err, "policy rejection must remain in the status report, not the handler return")
 	require.False(t, scriptWasExecuted, "disallowed script should not be executed")
 
 	report := readStatusReport(t, fakeEnv, extName, seqNum) // verify status report exists and is valid
-	requireReportedClarification(t, errorutil.ExtensionPolicySettings_galleryScriptNotAllowed, err, report)
+	requireStatusClarification(t, errorutil.ExtensionPolicySettings_galleryScriptNotAllowed, report)
 	require.Equal(t, types.StatusError, report[0].Status.Status, "status report should indicate failure")
 	require.True(t, strings.Contains(report[0].Status.FormattedMessage.Message, "executionState\":\"Failed\",\"executionMessage\":\"Execution failed"), "execution message should indicate failure")
 }
