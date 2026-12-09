@@ -13,6 +13,7 @@ import (
 	"github.com/Azure/run-command-handler-linux/pkg/errorutil"
 	"github.com/go-kit/kit/log"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -100,6 +101,149 @@ func TestCreateRunAsScriptFile_doesNotFollowExistingSymlink(t *testing.T) {
 	scriptInfo, err := os.Lstat(scriptPath)
 	require.NoError(t, err)
 	require.Zero(t, scriptInfo.Mode()&os.ModeSymlink)
+}
+
+func TestMkdirAllNoSymlinks_createsDirectories(t *testing.T) {
+	root := t.TempDir()
+	path := root + "//parent/./child/"
+	require.NoError(t, makeScriptDirectory(path, 0750))
+
+	for _, directory := range []string{filepath.Join(root, "parent"), filepath.Join(root, "parent", "child")} {
+		info, err := os.Stat(directory)
+		require.NoError(t, err)
+		require.True(t, info.IsDir())
+		require.Zero(t, info.Mode().Perm()&^os.FileMode(0750))
+
+		require.NoError(t, makeScriptDirectory(directory, 0700))
+		after, err := os.Stat(directory)
+		require.NoError(t, err)
+		require.Equal(t, info.Mode().Perm(), after.Mode().Perm())
+	}
+
+	require.NoError(t, makeScriptDirectory("/", 0700))
+}
+
+func TestMkdirAllNoSymlinks_rejectsSymlinks(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		intermediate bool
+		dangling     bool
+	}{
+		{name: "final"},
+		{name: "intermediate", intermediate: true},
+		{name: "dangling-final", dangling: true},
+		{name: "dangling-intermediate", intermediate: true, dangling: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(root, "target")
+			if !test.dangling {
+				require.NoError(t, os.Mkdir(target, 0755))
+			}
+			link := filepath.Join(root, "link")
+			require.NoError(t, os.Symlink(target, link))
+			path := link
+			if test.intermediate {
+				path += "/child/grandchild"
+			}
+
+			err := makeScriptDirectory(path, 0755)
+			require.ErrorIs(t, err, unix.ELOOP)
+			requireExecCode(t, err, errorutil.Os_FailedToOpenRunAsDirectoryComponent)
+			info, err := os.Lstat(link)
+			require.NoError(t, err)
+			require.NotZero(t, info.Mode()&os.ModeSymlink)
+			if test.dangling {
+				_, err := os.Stat(target)
+				require.ErrorIs(t, err, os.ErrNotExist)
+			} else {
+				entries, err := os.ReadDir(target)
+				require.NoError(t, err)
+				require.Empty(t, entries)
+			}
+		})
+	}
+}
+
+func TestMkdirAllNoSymlinks_rejectsIntermediateSymlinkToExistingDirectory(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	child := filepath.Join(target, "child")
+	require.NoError(t, os.MkdirAll(child, 0755))
+	parent := filepath.Join(root, "parent")
+	require.NoError(t, os.Mkdir(parent, 0755))
+	link := filepath.Join(parent, "link")
+	require.NoError(t, os.Symlink(target, link))
+
+	for _, suffix := range []string{"child", filepath.Join("child", "grandchild")} {
+		t.Run(suffix, func(t *testing.T) {
+			path := filepath.Join(link, suffix)
+			err := makeScriptDirectory(path, 0755)
+			require.ErrorIs(t, err, unix.ELOOP)
+			requireExecCode(t, err, errorutil.Os_FailedToOpenRunAsDirectoryComponent)
+
+			entries, err := os.ReadDir(child)
+			require.NoError(t, err)
+			require.Empty(t, entries, "directory creation must not modify the symlink target")
+			info, err := os.Lstat(link)
+			require.NoError(t, err)
+			require.NotZero(t, info.Mode()&os.ModeSymlink)
+		})
+	}
+}
+
+func TestMkdirAllNoSymlinks_rejectsFiles(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(path, []byte("unchanged"), 0600))
+
+	for _, directory := range []string{path, path + "/child"} {
+		err := makeScriptDirectory(directory, 0755)
+		require.ErrorIs(t, err, unix.ENOTDIR)
+		requireExecCode(t, err, errorutil.Os_FailedToOpenRunAsDirectoryComponent)
+	}
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "unchanged", string(contents))
+}
+
+func TestMkdirAllNoSymlinks_rejectsInvalidPaths(t *testing.T) {
+	root := t.TempDir()
+	for _, test := range []struct {
+		path string
+		code int
+	}{
+		{"", errorutil.RunAsDirectoryPathNotAbsolute},
+		{"relative/path", errorutil.RunAsDirectoryPathNotAbsolute},
+		{root + "/new/../child", errorutil.RunAsDirectoryParentTraversal},
+	} {
+		err := makeScriptDirectory(test.path, 0755)
+		require.Error(t, err)
+		requireExecCode(t, err, test.code)
+	}
+	entries, err := os.ReadDir(root)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestMkdirAllNoSymlinks_concurrentCreation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "parent", "child", "grandchild")
+	const workers = 16
+	start := make(chan struct{})
+	results := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			<-start
+			results <- makeScriptDirectory(path, 0755)
+		}()
+	}
+	close(start)
+	for i := 0; i < workers; i++ {
+		require.NoError(t, <-results)
+	}
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
 }
 
 // func TestExec_runasuser(t *testing.T) {

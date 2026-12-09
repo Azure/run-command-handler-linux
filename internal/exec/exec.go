@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Azure/run-command-handler-linux/internal/constants"
 	"github.com/Azure/run-command-handler-linux/internal/handlersettings"
@@ -27,16 +30,25 @@ type scriptFile interface {
 }
 
 var (
-	openScriptFile = func(path string, flag int, mode os.FileMode) (scriptFile, error) {
-		return os.OpenFile(path, flag, mode)
+	openScriptFile = func(path string, flag int, mode os.FileMode, resolve int) (scriptFile, error) {
+		fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{Flags: uint64(flag | unix.O_CLOEXEC), Mode: uint64(mode), Resolve: uint64(resolve)})
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(fd), path), nil
 	}
-	makeScriptDirectory = os.MkdirAll
-	removeScriptFile    = os.Remove
-	lookupRunAsUser     = user.Lookup
-	setEnvironment      = os.Setenv
-	runCommand          = func(command *exec.Cmd) error { return command.Run() }
-	copyScript          = io.Copy
-	commandExitStatus   = func(err error) (int, bool, bool) {
+
+	makeScriptDirectory   = mkdirAllNoSymlinks
+	openRunAsDirectory    = unix.Open
+	openRunAsDirectoryAt  = unix.Openat2
+	mkdirRunAsDirectoryAt = unix.Mkdirat
+	closeRunAsDirectory   = unix.Close
+	removeScriptFile      = os.Remove
+	lookupRunAsUser       = user.Lookup
+	setEnvironment        = os.Setenv
+	runCommand            = func(command *exec.Cmd) error { return command.Run() }
+	copyScript            = io.Copy
+	commandExitStatus     = func(err error) (int, bool, bool) {
 		exitErr, ok := err.(*exec.ExitError)
 		if !ok {
 			return 0, false, false
@@ -97,7 +109,7 @@ func Exec(ctx *log.Context, cmd, workdir string, stdout, stderr io.WriteCloser, 
 
 		/// Copy source script at scriptPath to runAsScriptDirectoryPath
 		// Get reference to source script by opening it
-		sourceScriptFile, sourceScriptFileOpenError := openScriptFile(scriptPath, os.O_RDONLY, 0400)
+		sourceScriptFile, sourceScriptFileOpenError := openScriptFile(scriptPath, os.O_RDONLY, 0, unix.RESOLVE_NO_SYMLINKS)
 		if sourceScriptFileOpenError != nil {
 			errMessage := "Failed to open source script. Contact ICM team AzureRT\\Extensions for this service error."
 			ctx.Log("message", errMessage+fmt.Sprintf(" Source script file is '%s'", scriptPath))
@@ -203,8 +215,68 @@ func createRunAsScriptFile(path string) (scriptFile, error) {
 	}
 
 	// do not follow symlinks to avoid symlink attacks.
-	file, err := openScriptFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|runAsNoFollow, 0500)
+	file, err := openScriptFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|runAsNoFollow, 0500, unix.RESOLVE_NO_SYMLINKS)
 	return file, errorutil.EnsureClarification(errorutil.Os_FailedToCreateRunAsScript, err)
+}
+
+func mkdirAllNoSymlinks(path string, mode os.FileMode) (resultErr error) {
+	// Assume path (when traversing) is absolute and not relative. Safe to assume because
+	// the only caller uses currently uses constants.RunAsDir as topmost directory.
+	if !filepath.IsAbs(path) {
+		return errorutil.EnsureClarification(errorutil.RunAsDirectoryPathNotAbsolute, errors.Errorf("directory path must be absolute: %q", path))
+	}
+
+	// Validate before cleaning: cleaning could hide a symlink followed by "..".
+	components := strings.Split(path, "/")
+	for _, component := range components {
+		if component == ".." {
+			return errorutil.EnsureClarification(errorutil.RunAsDirectoryParentTraversal, errors.Errorf("directory path must not contain '..': %q", path))
+		}
+	}
+
+	fd, err := openRunAsDirectory("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return errorutil.EnsureClarification(errorutil.Os_FailedToOpenRunAsRootDirectory, errors.Wrap(err, "failed to open root directory"))
+	}
+	defer func() {
+		if err := closeRunAsDirectory(fd); err != nil {
+			closeErr := errorutil.EnsureClarification(errorutil.Os_FailedToCloseRunAsDirectory, errors.Wrapf(err, "failed to close directory for %q", path))
+			resultErr = stderrors.Join(resultErr, closeErr)
+		}
+	}()
+
+	how := &unix.OpenHow{
+		Flags: uint64(unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC),
+		// Resolve_beneath ensures the path stays within the intended directory hierarchy as we create the path.
+		Resolve: uint64(unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS),
+	}
+	for _, component := range components {
+		if component == "" || component == "." {
+			continue
+		}
+
+		nextFD, err := openRunAsDirectoryAt(fd, component, how)
+		if errors.Is(err, unix.ENOENT) {
+			mkdirErr := mkdirRunAsDirectoryAt(fd, component, uint32(mode.Perm()))
+			if mkdirErr != nil && !errors.Is(mkdirErr, unix.EEXIST) {
+				return errorutil.EnsureClarification(errorutil.Os_FailedToCreateRunAsDirectoryComponent, errors.Wrapf(mkdirErr, "failed to create directory component %q in %q", component, path))
+			}
+
+			// A concurrent creator may have installed a symlink instead.
+			nextFD, err = openRunAsDirectoryAt(fd, component, how)
+		}
+		if err != nil {
+			return errorutil.EnsureClarification(errorutil.Os_FailedToOpenRunAsDirectoryComponent, errors.Wrapf(err, "failed to open directory component %q in %q", component, path))
+		}
+
+		previousFD := fd
+		fd = nextFD
+		if err := closeRunAsDirectory(previousFD); err != nil {
+			return errorutil.EnsureClarification(errorutil.Os_FailedToCloseRunAsParentDirectory, errors.Wrapf(err, "failed to close parent directory for %q", path))
+		}
+	}
+
+	return nil
 }
 
 func SetEnvironmentVariables(cfg *handlersettings.HandlerSettings) (string, error) {
@@ -252,11 +324,11 @@ func ExecCmdInDir(ctx *log.Context, scriptFilePath, workdir string, cfg *handler
 
 	stdoutFileName, stderrFileName := LogPaths(workdir)
 
-	outF, err := openScriptFile(stdoutFileName, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	outF, err := openScriptFile(stdoutFileName, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600, 0)
 	if err != nil {
 		return errorutil.EnsureClarification(errorutil.Os_FailedToOpenStdOut, errors.Wrapf(err, "failed to open stdout file")), constants.ExitCode_OpenStdOutFileFailed
 	}
-	errF, err := openScriptFile(stderrFileName, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	errF, err := openScriptFile(stderrFileName, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600, 0)
 	if err != nil {
 		outF.Close()
 		return errorutil.EnsureClarification(errorutil.Os_FailedToOpenStdErr, errors.Wrapf(err, "failed to open stderr file")), constants.ExitCode_OpenStdErrFileFailed

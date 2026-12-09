@@ -198,6 +198,13 @@ const (
 	Os_FailedToCloseStdErr                       ErrorClarificationCode = -5014
 	Os_FailedToCloseRunAsSourceScript            ErrorClarificationCode = -5015
 	Os_FailedToCloseRunAsScript                  ErrorClarificationCode = -5016
+	RunAsDirectoryPathNotAbsolute                ErrorClarificationCode = -5017
+	RunAsDirectoryParentTraversal                ErrorClarificationCode = -5018
+	Os_FailedToOpenRunAsRootDirectory            ErrorClarificationCode = -5019
+	Os_FailedToCloseRunAsDirectory               ErrorClarificationCode = -5020
+	Os_FailedToCreateRunAsDirectoryComponent     ErrorClarificationCode = -5021
+	Os_FailedToOpenRunAsDirectoryComponent       ErrorClarificationCode = -5022
+	Os_FailedToCloseRunAsParentDirectory         ErrorClarificationCode = -5023
 	Os_FailedToCreateTemporaryStatusFile         ErrorClarificationCode = -5200
 	Os_FailedToCloseTemporaryStatusFile          ErrorClarificationCode = -5201
 	Os_FailedToWriteTemporaryStatusFile          ErrorClarificationCode = -5202

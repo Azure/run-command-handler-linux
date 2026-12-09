@@ -86,6 +86,12 @@ both pointer and value platform errors, wrapped causes, and joined errors. Tests
 check constant-value uniqueness, named usage at every classification site, test
 references or unreachable-path explanations, and CustomScript compatibility.
 
+RunAs directory creation classifies invalid handler-generated paths and individual
+directory open, create, and close failures with codes `-5017` through `-5023`.
+The execution layer preserves these codes and the underlying OS errors. If
+cleanup also fails, both errors are retained and the original failure takes
+precedence for clarification reporting.
+
 The allocation ranges are:
 
 | Absolute code range | Area |
