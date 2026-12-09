@@ -15,6 +15,7 @@ import (
 	"github.com/Azure/run-command-handler-linux/pkg/errorutil"
 	"github.com/go-kit/kit/log"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 func fmtCode(code int) string { return strconv.Itoa(code) }
@@ -38,7 +39,7 @@ func mockExecution(t *testing.T) {
 		openScriptFile, makeScriptDirectory, removeScriptFile, lookupRunAsUser = open, mkdir, remove, lookup
 		setEnvironment, runCommand, copyScript, commandExitStatus = setenv, run, copy, status
 	})
-	openScriptFile = func(string, int, os.FileMode) (scriptFile, error) { return &clarificationFile{}, nil }
+	openScriptFile = func(string, int, os.FileMode, int) (scriptFile, error) { return &clarificationFile{}, nil }
 	makeScriptDirectory = func(string, os.FileMode) error { return nil }
 	removeScriptFile = func(string) error { return nil }
 	lookupRunAsUser = func(string) (*user.User, error) { return &user.User{Uid: "1000"}, nil }
@@ -46,6 +47,85 @@ func mockExecution(t *testing.T) {
 	runCommand = func(*osexec.Cmd) error { return nil }
 	copyScript = func(io.Writer, io.Reader) (int64, error) { return 0, nil }
 	commandExitStatus = func(error) (int, bool, bool) { return 0, false, false }
+}
+
+func TestRunAsDirectoryClarificationErrors(t *testing.T) {
+	failure := errors.New("injected directory failure")
+	closeFailure := errors.New("injected close failure")
+	for _, test := range []struct {
+		name       string
+		code       int
+		closeFails bool
+	}{
+		{"open root", errorutil.Os_FailedToOpenRunAsRootDirectory, false},
+		{"create component", errorutil.Os_FailedToCreateRunAsDirectoryComponent, false},
+		{"open component", errorutil.Os_FailedToOpenRunAsDirectoryComponent, false},
+		{"close parent", errorutil.Os_FailedToCloseRunAsParentDirectory, false},
+		{"close directory", errorutil.Os_FailedToCloseRunAsDirectory, false},
+		{"open and close", errorutil.Os_FailedToOpenRunAsDirectoryComponent, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			open, openAt := openRunAsDirectory, openRunAsDirectoryAt
+			mkdir, close := mkdirRunAsDirectoryAt, closeRunAsDirectory
+			t.Cleanup(func() {
+				openRunAsDirectory, openRunAsDirectoryAt = open, openAt
+				mkdirRunAsDirectoryAt, closeRunAsDirectory = mkdir, close
+			})
+			openRunAsDirectory = func(string, int, uint32) (int, error) {
+				if test.code == errorutil.Os_FailedToOpenRunAsRootDirectory {
+					return -1, failure
+				}
+				return 10, nil
+			}
+			openRunAsDirectoryAt = func(int, string, *unix.OpenHow) (int, error) {
+				switch test.code {
+				case errorutil.Os_FailedToCreateRunAsDirectoryComponent:
+					return -1, unix.ENOENT
+				case errorutil.Os_FailedToOpenRunAsDirectoryComponent:
+					return -1, failure
+				default:
+					return 11, nil
+				}
+			}
+			mkdirRunAsDirectoryAt = func(int, string, uint32) error {
+				return failure
+			}
+			closeRunAsDirectory = func(fd int) error {
+				if test.closeFails {
+					return closeFailure
+				}
+				if test.code == errorutil.Os_FailedToCloseRunAsParentDirectory && fd == 10 ||
+					test.code == errorutil.Os_FailedToCloseRunAsDirectory && fd == 11 {
+					return failure
+				}
+				return nil
+			}
+
+			err := mkdirAllNoSymlinks("/component", 0755)
+			requireExecCode(t, err, test.code)
+			require.ErrorIs(t, err, failure)
+			if test.closeFails {
+				require.ErrorIs(t, err, closeFailure)
+			}
+		})
+	}
+}
+
+func TestRunAsDirectoryClarificationPreservedByExec(t *testing.T) {
+	mockExecution(t)
+	makeScriptDirectory = mkdirAllNoSymlinks
+	cfg := handlersettings.HandlerSettings{}
+	cfg.PublicSettings.RunAsUser = "user"
+	oldRunAsDir := openRunAsDirectory
+	t.Cleanup(func() { openRunAsDirectory = oldRunAsDir })
+	failure := errors.New("injected root directory failure")
+	openRunAsDirectory = func(string, int, uint32) (int, error) { return -1, failure }
+
+	exitCode, err := Exec(testContext, constants.DataDir+"/download/script.sh", "/mock",
+		&clarificationFile{}, &clarificationFile{}, &cfg)
+	require.Equal(t, constants.ExitCode_RunAsCreateRunAsScriptFileFailed, exitCode)
+	requireExecCode(t, err, errorutil.Os_FailedToOpenRunAsRootDirectory)
+	require.ErrorIs(t, err, failure)
 }
 
 func TestExecutionClarificationErrors(t *testing.T) {
@@ -63,7 +143,7 @@ func TestExecutionClarificationErrors(t *testing.T) {
 		}},
 		{errorutil.Os_FailedToOpenRunAsSourceScript, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
-			openScriptFile = func(string, int, os.FileMode) (scriptFile, error) { return nil, failure }
+			openScriptFile = func(string, int, os.FileMode, int) (scriptFile, error) { return nil, failure }
 		}},
 		{errorutil.Os_FailedToCopyRunAsScript, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
@@ -79,11 +159,15 @@ func TestExecutionClarificationErrors(t *testing.T) {
 		}},
 		{errorutil.Os_FailedToChangeRunAsScriptOwner, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
-			openScriptFile = func(string, int, os.FileMode) (scriptFile, error) { return &clarificationFile{chownErr: failure}, nil }
+			openScriptFile = func(string, int, os.FileMode, int) (scriptFile, error) {
+				return &clarificationFile{chownErr: failure}, nil
+			}
 		}},
 		{errorutil.Os_FailedToChangeRunAsScriptPermissions, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
-			openScriptFile = func(string, int, os.FileMode) (scriptFile, error) { return &clarificationFile{chmodErr: failure}, nil }
+			openScriptFile = func(string, int, os.FileMode, int) (scriptFile, error) {
+				return &clarificationFile{chmodErr: failure}, nil
+			}
 		}},
 		{errorutil.Os_FailedToRemoveRunAsScript, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
@@ -91,7 +175,7 @@ func TestExecutionClarificationErrors(t *testing.T) {
 		}},
 		{errorutil.Os_FailedToCreateRunAsScript, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
-			openScriptFile = func(_ string, flag int, _ os.FileMode) (scriptFile, error) {
+			openScriptFile = func(_ string, flag int, _ os.FileMode, _ int) (scriptFile, error) {
 				if flag&os.O_CREATE != 0 {
 					return nil, failure
 				}
@@ -114,7 +198,7 @@ func TestExecutionClarificationErrors(t *testing.T) {
 		{errorutil.Os_FailedToCloseStdErr, func(_ *handlersettings.HandlerSettings, _, stderr *clarificationFile) { stderr.closeErr = failure }},
 		{errorutil.Os_FailedToCloseRunAsSourceScript, func(cfg *handlersettings.HandlerSettings, _, _ *clarificationFile) {
 			cfg.PublicSettings.RunAsUser = "user"
-			openScriptFile = func(_ string, flag int, _ os.FileMode) (scriptFile, error) {
+			openScriptFile = func(_ string, flag int, _ os.FileMode, _ int) (scriptFile, error) {
 				file := &clarificationFile{}
 				if flag&os.O_CREATE == 0 {
 					file.closeErr = failure
@@ -149,7 +233,7 @@ func TestOutputFileClarificationErrors(t *testing.T) {
 			mockExecution(t)
 			out := &clarificationFile{}
 			calls := 0
-			openScriptFile = func(string, int, os.FileMode) (scriptFile, error) {
+			openScriptFile = func(string, int, os.FileMode, int) (scriptFile, error) {
 				calls++
 				if code == errorutil.Os_FailedToOpenStdOut || calls == 2 {
 					return nil, errors.New("open failed")
@@ -212,7 +296,7 @@ func TestRunAsScriptCloseFailureIsBestEffort(t *testing.T) {
 		t.Run(strconv.FormatBool(scriptFails), func(t *testing.T) {
 			mockExecution(t)
 			dest := &clarificationFile{closeErr: errors.New("close failed")}
-			openScriptFile = func(_ string, flag int, _ os.FileMode) (scriptFile, error) {
+			openScriptFile = func(_ string, flag int, _ os.FileMode, _ int) (scriptFile, error) {
 				if flag&os.O_CREATE != 0 {
 					return dest, nil
 				}
