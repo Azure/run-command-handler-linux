@@ -63,17 +63,33 @@ func TestPolicyScriptClarifications(t *testing.T) {
 		{handlersettings.GalleryScript, errorutil.ExtensionPolicySettings_galleryScriptNotAllowed},
 		{handlersettings.DiagnosticScript, errorutil.ExtensionPolicySettings_diagnosticScriptNotAllowed},
 		{handlersettings.CommandIdScript, errorutil.ExtensionPolicySettings_commandIdScriptNotAllowed},
-		{handlersettings.ScriptType("unknown"), errorutil.UnknownScriptType},
 	} {
 		t.Run(string(tc.script), func(t *testing.T) {
 			requirePolicyCode(t, CompareScriptTypeToAllowedScriptType(tc.script, AllowedScriptNone), tc.code)
-			err := ValidateScriptTypeAgainstPolicy(nopCtx(), tc.script, "")
-			requirePolicyCode(t, err, tc.code)
+			requirePolicyCode(t, ValidateScriptTypeAgainstPolicy(nopCtx(), tc.script, "None"), errorutil.ExtensionPolicySettings_invalidPolicyFileFormat)
+
 			err, exit := ValidateHandlerSettingsAgainstPolicy(nopCtx(), makeSettings(tc.script, "", "", "", ""), &RCv2ExtensionPolicySettings{})
-			requirePolicyCode(t, err, tc.code)
-			require.Equal(t, constants.ExitCode_ScriptTypeNotAllowedByExtensionPolicy, exit)
+			require.NoError(t, err)
+			require.Zero(t, exit)
+
+			require.NoError(t, CompareScriptTypeToAllowedScriptType(tc.script, AllowAll))
+			require.NoError(t, ValidateScriptTypeAgainstPolicy(nopCtx(), tc.script, "allowall"))
+
+			allowed, limit := AllowedScriptTypeFlag(Inline), "inline"
+			if tc.script == handlersettings.InlineScript {
+				allowed, limit = AllowedDownloaded, "alloweddownloaded"
+			}
+			requirePolicyCode(t, CompareScriptTypeToAllowedScriptType(tc.script, allowed), tc.code)
+			requirePolicyCode(t, ValidateScriptTypeAgainstPolicy(nopCtx(), tc.script, limit), tc.code)
 		})
 	}
+	t.Run("unknown", func(t *testing.T) {
+		script := handlersettings.ScriptType("unknown")
+		requirePolicyCode(t, ValidateScriptTypeAgainstPolicy(nopCtx(), script, "allowall"), errorutil.ExtensionPolicySettings_invalidScriptTypeSetInPolicy)
+		err, exit := ValidateHandlerSettingsAgainstPolicy(nopCtx(), makeSettings(script, "", "", "", ""), &RCv2ExtensionPolicySettings{})
+		requirePolicyCode(t, err, errorutil.ExtensionPolicySettings_invalidScriptTypeSetInPolicy)
+		require.Equal(t, constants.ExitCode_ScriptTypeNotAllowedByExtensionPolicy, exit)
+	})
 }
 
 func TestPolicyInitializationClarifications(t *testing.T) {

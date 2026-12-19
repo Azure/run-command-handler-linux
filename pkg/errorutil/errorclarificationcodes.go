@@ -110,7 +110,6 @@ const (
 	Os_FailedToDecryptSettingsWithCms            ErrorClarificationCode = -2417
 	Os_FailedToDecryptSettingsWithSmime          ErrorClarificationCode = -2418
 	InvalidDecryptedSettingsJson                 ErrorClarificationCode = -2419
-	UnknownScriptType                            ErrorClarificationCode = -2508
 	Os_FailedToCleanOldScriptsAndSettings        ErrorClarificationCode = -3000
 	Os_FailedToOpenDownloadDirectory             ErrorClarificationCode = -3001
 	Os_FailedToCleanOldRunAsDirectories          ErrorClarificationCode = -3002
@@ -279,6 +278,7 @@ const (
 	ExtensionPolicySettings_galleryScriptNotAllowed               ErrorClarificationCode = 2505
 	ExtensionPolicySettings_diagnosticScriptNotAllowed            ErrorClarificationCode = 2506
 	ExtensionPolicySettings_commandIdScriptNotAllowed             ErrorClarificationCode = 2507
+	ExtensionPolicySettings_invalidScriptTypeSetInPolicy          ErrorClarificationCode = 2508
 	ExtensionPolicySettings_runAsUserNotAllowed                   ErrorClarificationCode = 2516
 	ExtensionPolicySettings_outputBlobsNotAllowed                 ErrorClarificationCode = 2517
 	InvalidScriptUrl                                              ErrorClarificationCode = 3100

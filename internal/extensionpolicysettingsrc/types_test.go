@@ -92,6 +92,16 @@ func TestStringToAllowedScriptTypeFlag(t *testing.T) {
 			want:  AllowAll,
 		},
 		{
+			name:  "blank limitScripts",
+			input: "  ",
+			want:  AllowAll,
+		},
+		{
+			name:    "empty entry in a restrictive policy",
+			input:   "inline,",
+			wantErr: "Unknown script type in policy: ",
+		},
+		{
 			name:  "whitespace and capitalization test",
 			input: "  InLiNe , GALLERY , allowedCommandId  ",
 			want:  Inline | Gallery | AllowedCommandId,
@@ -238,14 +248,14 @@ func TestCompareScriptTypeToAllowedScriptType(t *testing.T) {
 			scriptType: handlersettings.ScriptType("made-up"),
 			allowed:    AllowAll,
 			wantErr:    "unknown script type: made-up",
-			wantCode:   errorutil.UnknownScriptType,
+			wantCode:   errorutil.ExtensionPolicySettings_invalidScriptTypeSetInPolicy,
 		},
 		{
 			name:       "'none' script currently treated as unknown",
 			scriptType: handlersettings.NoneScript,
 			allowed:    AllowAll,
 			wantErr:    "unknown script type: None",
-			wantCode:   errorutil.UnknownScriptType,
+			wantCode:   errorutil.ExtensionPolicySettings_invalidScriptTypeSetInPolicy,
 		},
 	}
 
