@@ -1652,7 +1652,7 @@ func Test_downloadScript_AllowedByAllowlist(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func setupPolicyE2E(t *testing.T, dataDir, extName string, seqNum int, scriptURI string, treatFailureAsDeploymentFailure bool, outputBlobURI string, errorBlobURI string, policy *extensionpolicysettingsrc.RCv2ExtensionPolicySettings,
+func setupPolicyE2E(t *testing.T, dataDir, extName string, seqNum int, scriptURIOrContent string, treatFailureAsDeploymentFailure bool, outputBlobURI string, errorBlobURI string, policy *extensionpolicysettingsrc.RCv2ExtensionPolicySettings,
 	scriptType handlersettings.ScriptType) types.HandlerEnvironment {
 	t.Helper()
 	configFolder := create_folder(t, dataDir, "config")
@@ -1662,9 +1662,7 @@ func setupPolicyE2E(t *testing.T, dataDir, extName string, seqNum int, scriptURI
 	fakeEnv := types.HandlerEnvironment{}
 	update_handler_env(&fakeEnv, statusFolder, configFolder, eventsFolder)
 
-	// Write the extension .settings file (mirrors enable_extension), but with a
-	// downloaded-script source so the allowlist check applies.
-	writeDownloadedScriptSettings(t, configFolder, extName, seqNum, scriptURI, treatFailureAsDeploymentFailure, outputBlobURI, errorBlobURI, scriptType)
+	writePolicyScriptSettings(t, configFolder, extName, seqNum, scriptURIOrContent, treatFailureAsDeploymentFailure, outputBlobURI, errorBlobURI, scriptType)
 
 	// Write the real policy file that will be parsed in enable()
 	policyBytes, err := json.Marshal(policy)
@@ -1675,24 +1673,27 @@ func setupPolicyE2E(t *testing.T, dataDir, extName string, seqNum int, scriptURI
 	return fakeEnv
 }
 
-// writeDownloadedScriptSettings writes an extension .settings file whose source is a
-// downloaded script (so allowlist policy checks apply) for the given sequence number.
-func writeDownloadedScriptSettings(t *testing.T, configFolder, extName string, seqNum int, scriptURI string, treatFailureAsDeploymentFailure bool, outputBlobURI string, errorBlobURI string, scriptType handlersettings.ScriptType) {
+func writePolicyScriptSettings(t *testing.T, configFolder, extName string, seqNum int, scriptURIOrContent string, treatFailureAsDeploymentFailure bool, outputBlobURI string, errorBlobURI string, scriptType handlersettings.ScriptType) {
 	t.Helper()
+	source := map[string]interface{}{"scriptType": string(scriptType)}
+	switch scriptType {
+	case handlersettings.InlineScript:
+		source["script"] = scriptURIOrContent
+	case handlersettings.DownloadedScript, handlersettings.GalleryScript:
+		source["scriptUri"] = scriptURIOrContent
+	default:
+		t.Fatalf("unsupported policy test script type: %q", scriptType)
+	}
 	settingsCommon := settings.SettingsCommon{
-		ExtensionName:           &extName,
-		ProtectedSettingsBase64: "",
-		SettingsCertThumbprint:  "",
+		ExtensionName: &extName,
 		PublicSettings: map[string]interface{}{
-			"source": map[string]interface{}{
-				"scriptUri":  scriptURI,
-				"scriptType": string(scriptType),
-			},
+			"source":                          source,
 			"OutputBlobURI":                   outputBlobURI,
 			"ErrorBlobURI":                    errorBlobURI,
 			"treatFailureAsDeploymentFailure": treatFailureAsDeploymentFailure,
 		},
 	}
+
 	handlerSettings := handlersettings.HandlerSettingsFile{
 		RuntimeSettings: []handlersettings.RunTimeSettingsFile{
 			{HandlerSettings: settingsCommon},
@@ -1762,6 +1763,38 @@ func Test_enable_e2e_extension_policy_settings_pass(t *testing.T) {
 	err = commandProcessor.ProcessHandlerCommandWithDetails(ctx, CmdEnable, fakeEnv, extName, seqNum, constants.DownloadFolder, dataDir)
 	require.Nil(t, err, "enable command should succeed")
 	require.True(t, scriptWasExecuted, "allowed script should be executed")
+
+	report := readStatusReport(t, fakeEnv, extName, seqNum) // verify status report exists and is valid
+	require.Equal(t, types.StatusSuccess, report[0].Status.Status, "status report should indicate success")
+
+	// Instance view is reported as the string value of "message", so it's easier to check for expected substrings.
+	require.True(t, strings.Contains(report[0].Status.FormattedMessage.Message, "executionState\":\"Succeeded\",\"executionMessage\":\"Execution completed"), "execution message should indicate success")
+}
+
+func Test_enable_e2e_extension_policy_settingsunset_inlinescript_pass(t *testing.T) {
+	ctx := log.NewContext(log.NewNopLogger())
+	extName, seqNum := "happyPolicyRun", 0
+	scriptContent := []byte("#!/bin/bash\necho hello\n")
+
+	dataDir, err := os.MkdirTemp("", "policy-pass")
+	require.Nil(t, err)
+	defer os.RemoveAll(dataDir)
+
+	policy := &extensionpolicysettingsrc.RCv2ExtensionPolicySettings{}
+	// Policy will be marshaled and written to a file in the config folder.
+	fakeEnv := setupPolicyE2E(t, dataDir, extName, seqNum, string(scriptContent), false, "", "", policy, handlersettings.InlineScript)
+
+	originalRunCmd := RunCmd
+	t.Cleanup(func() { RunCmd = originalRunCmd })
+	scriptWasExecuted := false
+	RunCmd = func(ctx *log.Context, dir, scriptFilePath string, cfg *handlersettings.HandlerSettings, metadata types.RCMetadata) (error, int) {
+		scriptWasExecuted = true
+		return nil, 0
+	}
+
+	err = commandProcessor.ProcessHandlerCommandWithDetails(ctx, CmdEnable, fakeEnv, extName, seqNum, constants.DownloadFolder, dataDir)
+	require.Nil(t, err, "enable command should succeed")
+	require.True(t, scriptWasExecuted, "inline script should be executed")
 
 	report := readStatusReport(t, fakeEnv, extName, seqNum) // verify status report exists and is valid
 	require.Equal(t, types.StatusSuccess, report[0].Status.Status, "status report should indicate success")
@@ -2017,7 +2050,7 @@ func Test_enable_e2e_runtimePolicyFile_deletedAfterExecution_thenRunsWithoutPoli
 	// Phase 2: with no policy file present, the same script should run successfully. This also
 	// exercises cleanup deleting a policy file that does not exist (it must not crash).
 	allowedSeqNum := 1
-	writeDownloadedScriptSettings(t, fakeEnv.HandlerEnvironment.ConfigFolder, extName, allowedSeqNum, srv.URL+"/script.sh", false, "", "", handlersettings.DownloadedScript)
+	writePolicyScriptSettings(t, fakeEnv.HandlerEnvironment.ConfigFolder, extName, allowedSeqNum, srv.URL+"/script.sh", false, "", "", handlersettings.DownloadedScript)
 
 	scriptWasExecuted = false
 	err = commandProcessor.ProcessHandlerCommandWithDetails(ctx, CmdEnable, fakeEnv, extName, allowedSeqNum, constants.DownloadFolder, dataDir)

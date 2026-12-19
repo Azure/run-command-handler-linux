@@ -144,19 +144,17 @@ func TestValidateHandlerSettingsAgainstPolicy(t *testing.T) {
 		require.Equal(t, constants.ExitCode_RunAsUserNotAllowedByExtensionPolicy, exitCode)
 	})
 
-	t.Run("enforce limitScripts must be set. If not set, all commands fail", func(t *testing.T) {
+	t.Run("omitted limitScripts does not disable other restrictions", func(t *testing.T) {
 		settings := makeSettings(handlersettings.CommandIdScript, "safeCommand", " Alice ", "https://example/blob", "https://example/errorBlob")
 		policy := &RCv2ExtensionPolicySettings{
-			LimitScripts:       "",
 			CommandIdAllowlist: []string{"safeCommand"},
 			RunAsUser:          "Alice",
 			DisableOutputBlobs: true,
 		}
 
 		err, exitCode := ValidateHandlerSettingsAgainstPolicy(nopCtx(), settings, policy)
-		requirePolicyCode(t, err, errorutil.ExtensionPolicySettings_commandIdScriptNotAllowed)
-		require.Contains(t, err.Error(), "script type CommandId is not allowed by policy")
-		require.Equal(t, constants.ExitCode_ScriptTypeNotAllowedByExtensionPolicy, exitCode)
+		requirePolicyCode(t, err, errorutil.ExtensionPolicySettings_outputBlobsNotAllowed)
+		require.Equal(t, constants.ExitCode_OutputBlobSpecifiedButNotAllowedByExtensionPolicy, exitCode)
 	})
 
 	t.Run("output blobs disabled, output blob provided", func(t *testing.T) {

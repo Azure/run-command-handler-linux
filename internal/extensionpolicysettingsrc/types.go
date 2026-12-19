@@ -38,6 +38,9 @@ func StringToAllowedScriptTypeFlag(s string) (AllowedScriptTypeFlag, error) {
 	s = strings.ToLower(s)
 	// trim whitespace and split by comma
 	s = strings.TrimSpace(s)
+	if s == "" {
+		return AllowAll, nil
+	}
 	parts := strings.Split(s, ",")
 
 	var flag AllowedScriptTypeFlag
@@ -70,7 +73,7 @@ func StringToAllowedScriptTypeFlag(s string) (AllowedScriptTypeFlag, error) {
 // DownloadedScriptsAllowlist: if scripts are limited to a specific allowlist, this is the list of hashes of the allowed scripts.
 // CommandIdAllowlist: if commandId scripts are allowed only from specific commandIds, this is the list of allowed commandIds.
 // RunAsUser: the only user with permission to run scripts. If another user tries to run a script, the command will fail.
-// LimitScripts: the types of scripts that are allowed to be executed.
+// LimitScripts: the types of scripts that are allowed to be executed. A blank value does not restrict script types.
 type RCv2ExtensionPolicySettings struct {
 	// RequireSigning             FileType          `json:"requireSigning"`
 	// FileRootCert               string            `json:"fileRootCert,omitempty"`
@@ -136,7 +139,7 @@ func CompareScriptTypeToAllowedScriptType(scriptType handlersettings.ScriptType,
 			return errorutil.EnsureClarification(errorutil.ExtensionPolicySettings_commandIdScriptNotAllowed, fmt.Errorf("commandId scripts are not allowed by policy"))
 		}
 	default:
-		return errorutil.EnsureClarification(errorutil.UnknownScriptType, fmt.Errorf("unknown script type: %v", scriptType))
+		return errorutil.EnsureClarification(errorutil.ExtensionPolicySettings_invalidScriptTypeSetInPolicy, fmt.Errorf("unknown script type: %v", scriptType))
 	}
 	return nil
 }
